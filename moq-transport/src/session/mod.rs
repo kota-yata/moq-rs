@@ -2162,6 +2162,12 @@ pub(crate) mod test_support {
     use super::transport as web_transport;
     pub(crate) async fn loopback_session_pair() -> (web_transport::Session, web_transport::Session)
     {
+        let (client, server) = loopback_quinn_session_pair().await;
+        (client.into(), server.into())
+    }
+
+    pub(crate) async fn loopback_quinn_session_pair(
+    ) -> (web_transport::quinn::Session, web_transport::quinn::Session) {
         use web_transport::quinn::{ClientBuilder, ServerBuilder};
 
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
@@ -2183,7 +2189,7 @@ pub(crate) mod test_support {
 
         let accept = tokio::spawn(async move {
             let request = server.accept().await.expect("accept loopback request");
-            request.ok().await.expect("accept loopback session").into()
+            request.ok().await.expect("accept loopback session")
         });
 
         let client = ClientBuilder::new()
@@ -2195,8 +2201,7 @@ pub(crate) mod test_support {
         let client = tokio::time::timeout(std::time::Duration::from_secs(10), client.connect(url))
             .await
             .expect("loopback connect timed out")
-            .expect("connect loopback session")
-            .into();
+            .expect("connect loopback session");
         let server = accept.await.expect("join loopback accept task");
 
         (client, server)

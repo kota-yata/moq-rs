@@ -275,17 +275,30 @@ impl From<quinn::Session> for Session {
 trait SendOps: MaybeSend {
     fn write<'a>(&'a mut self, data: &'a [u8]) -> TransportFuture<'a, Result<usize, Error>>;
     fn set_priority(&mut self, priority: u8);
+    fn set_subgroup_priority(&mut self, priority: u16);
     fn finish(&mut self) -> Result<(), Error>;
     fn reset(&mut self, code: u32);
     fn closed(&mut self) -> TransportFuture<'_, Result<(), Error>>;
 }
 
-impl<T: web_transport_trait::SendStream> SendOps for T {
+impl<T: web_transport_trait::SendStream + 'static> SendOps for T {
     fn write<'a>(&'a mut self, data: &'a [u8]) -> TransportFuture<'a, Result<usize, Error>> {
         Box::pin(async move { T::write(self, data).await.map_err(Error::new) })
     }
     fn set_priority(&mut self, priority: u8) {
         T::set_priority(self, priority);
+    }
+    fn set_subgroup_priority(&mut self, priority: u16) {
+        #[cfg(any(not(target_arch = "wasm32"), target_os = "wasi"))]
+        if let Some(stream) = (self as &mut dyn Any).downcast_mut::<quinn::SendStream>() {
+            // Quinn prefers higher numbers. Its native API can represent both bytes.
+            let _ = quinn::SendStream::set_priority(stream, -i32::from(priority));
+            return;
+        }
+
+        // The generic transport trait has eight bits, with lower values sent first.
+        // Keep the full Subscriber Priority range when only one rank can be sent.
+        T::set_priority(self, priority.to_be_bytes()[0]);
     }
     fn finish(&mut self) -> Result<(), Error> {
         T::finish(self).map_err(Error::new)
@@ -334,6 +347,10 @@ impl SendStream {
 
     pub fn set_priority(&mut self, priority: u8) {
         self.inner.get_mut().set_priority(priority);
+    }
+
+    pub(super) fn set_subgroup_priority(&mut self, priority: u16) {
+        self.inner.get_mut().set_subgroup_priority(priority);
     }
     pub fn finish(&mut self) -> Result<(), Error> {
         self.inner.get_mut().finish()

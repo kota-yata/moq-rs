@@ -223,6 +223,25 @@ fn pair() -> (MemorySession, MemorySession) {
     )
 }
 
+#[tokio::test]
+async fn quinn_subgroup_priority_preserves_both_ranks() {
+    use super::SendOps;
+    use crate::session::test_support::loopback_quinn_session_pair;
+
+    let (session, _peer) = loopback_quinn_session_pair().await;
+    let mut stream = session.open_uni().await.unwrap();
+
+    // Better Subscriber Priority wins even against the best Publisher Priority.
+    SendOps::set_subgroup_priority(&mut stream, u16::from_be_bytes([127, 255]));
+    let higher_subscription = stream.priority().unwrap();
+    SendOps::set_subgroup_priority(&mut stream, u16::from_be_bytes([128, 0]));
+    let lower_subscription = stream.priority().unwrap();
+    assert!(higher_subscription > lower_subscription);
+
+    SendOps::set_subgroup_priority(&mut stream, u16::from_be_bytes([128, 255]));
+    assert!(lower_subscription > stream.priority().unwrap());
+}
+
 impl web_transport_trait::Session for MemorySession {
     type SendStream = MemorySend;
     type RecvStream = MemoryRecv;
