@@ -255,7 +255,7 @@ impl OpeningRequestStream {
     ) -> Self {
         Self {
             session,
-            writer: Some(Writer::with_session_id(send, session_id.clone())),
+            writer: Some(Writer::request(send, session_id.clone())),
             reader: Some(Reader::with_session_id(recv, session_id)),
         }
     }

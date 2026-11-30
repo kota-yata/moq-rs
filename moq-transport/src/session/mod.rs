@@ -20,6 +20,7 @@ mod reader;
 mod request_id;
 mod session_id;
 mod stream_drain;
+mod stream_priority;
 mod subscribe;
 mod subscribe_namespace;
 mod subscribed;
@@ -884,7 +885,7 @@ impl Session {
 
             // Open our unidirectional control send stream.
             let send_stream = session.open_uni().await?;
-            let mut sender = Writer::with_session_id(send_stream, session_id.clone());
+            let mut sender = Writer::control(send_stream, session_id.clone());
 
             let mut params = KeyValuePairs::default();
 
@@ -1016,7 +1017,7 @@ impl Session {
 
             // Open our unidirectional control send stream.
             let send_stream = session.open_uni().await?;
-            let mut sender = Writer::with_session_id(send_stream, session_id.clone());
+            let mut sender = Writer::control(send_stream, session_id.clone());
 
             // Accept the peer's unidirectional control stream.
             let recv_stream = session.accept_uni().await?;
@@ -1313,7 +1314,7 @@ impl Session {
         mlog: Option<Arc<Mutex<mlog::MlogWriter>>>,
     ) -> Result<(), SessionError> {
         let mut reader = Reader::with_session_id(recv_stream, request_id.session_id().clone());
-        let writer = Writer::with_session_id(send_stream, request_id.session_id().clone());
+        let writer = Writer::request(send_stream, request_id.session_id().clone());
 
         // Read the first (request) message from the bidi stream. Bound this so a
         // peer that opens a bidi stream but never sends a complete request

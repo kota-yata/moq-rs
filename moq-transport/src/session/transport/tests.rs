@@ -224,22 +224,22 @@ fn pair() -> (MemorySession, MemorySession) {
 }
 
 #[tokio::test]
-async fn quinn_subgroup_priority_preserves_both_ranks() {
+async fn quinn_uses_subgroup_priority_with_group_order() {
     use super::SendOps;
+    use crate::message::GroupOrder;
+    use crate::session::stream_priority;
     use crate::session::test_support::loopback_quinn_session_pair;
 
     let (session, _peer) = loopback_quinn_session_pair().await;
     let mut stream = session.open_uni().await.unwrap();
 
-    // Better Subscriber Priority wins even against the best Publisher Priority.
-    SendOps::set_subgroup_priority(&mut stream, u16::from_be_bytes([127, 255]));
-    let higher_subscription = stream.priority().unwrap();
-    SendOps::set_subgroup_priority(&mut stream, u16::from_be_bytes([128, 0]));
-    let lower_subscription = stream.priority().unwrap();
-    assert!(higher_subscription > lower_subscription);
-
-    SendOps::set_subgroup_priority(&mut stream, u16::from_be_bytes([128, 255]));
-    assert!(lower_subscription > stream.priority().unwrap());
+    let newer = stream_priority::subgroup(127, 255, GroupOrder::Descending, 2);
+    let older = stream_priority::subgroup(127, 255, GroupOrder::Descending, 1);
+    assert!(SendOps::set_quinn_priority(&mut stream, newer));
+    let new_group = stream.priority().unwrap();
+    assert_eq!(new_group, newer);
+    assert!(SendOps::set_quinn_priority(&mut stream, older));
+    assert!(stream.priority().unwrap() < new_group);
 }
 
 impl web_transport_trait::Session for MemorySession {

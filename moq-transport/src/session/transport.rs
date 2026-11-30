@@ -275,7 +275,7 @@ impl From<quinn::Session> for Session {
 trait SendOps: MaybeSend {
     fn write<'a>(&'a mut self, data: &'a [u8]) -> TransportFuture<'a, Result<usize, Error>>;
     fn set_priority(&mut self, priority: u8);
-    fn set_subgroup_priority(&mut self, priority: u16);
+    fn set_quinn_priority(&mut self, priority: i32) -> bool;
     fn finish(&mut self) -> Result<(), Error>;
     fn reset(&mut self, code: u32);
     fn closed(&mut self) -> TransportFuture<'_, Result<(), Error>>;
@@ -288,17 +288,13 @@ impl<T: web_transport_trait::SendStream + 'static> SendOps for T {
     fn set_priority(&mut self, priority: u8) {
         T::set_priority(self, priority);
     }
-    fn set_subgroup_priority(&mut self, priority: u16) {
+    fn set_quinn_priority(&mut self, priority: i32) -> bool {
         #[cfg(any(not(target_arch = "wasm32"), target_os = "wasi"))]
         if let Some(stream) = (self as &mut dyn Any).downcast_mut::<quinn::SendStream>() {
-            // Quinn prefers higher numbers. Its native API can represent both bytes.
-            let _ = quinn::SendStream::set_priority(stream, -i32::from(priority));
-            return;
+            let _ = quinn::SendStream::set_priority(stream, priority);
+            return true;
         }
-
-        // The generic transport trait has eight bits, with lower values sent first.
-        // Keep the full Subscriber Priority range when only one rank can be sent.
-        T::set_priority(self, priority.to_be_bytes()[0]);
+        false
     }
     fn finish(&mut self) -> Result<(), Error> {
         T::finish(self).map_err(Error::new)
@@ -349,8 +345,15 @@ impl SendStream {
         self.inner.get_mut().set_priority(priority);
     }
 
-    pub(super) fn set_subgroup_priority(&mut self, priority: u16) {
-        self.inner.get_mut().set_subgroup_priority(priority);
+    pub(super) fn set_quinn_priority(&mut self, priority: i32) -> bool {
+        self.inner.get_mut().set_quinn_priority(priority)
+    }
+
+    pub(super) fn set_subgroup_priority(&mut self, priority: i32, subscriber: u8) {
+        if !self.set_quinn_priority(priority) {
+            // The generic backend contract has one byte and prefers low values.
+            self.set_priority(subscriber);
+        }
     }
     pub fn finish(&mut self) -> Result<(), Error> {
         self.inner.get_mut().finish()

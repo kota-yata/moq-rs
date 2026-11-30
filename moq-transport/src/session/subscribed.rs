@@ -13,14 +13,15 @@ use futures::StreamExt;
 use super::transport as web_transport;
 use crate::coding::{Encode, EncodeError, KeyValuePairs, Location, ReasonPhrase};
 use crate::data::DataStreamResetCode;
-use crate::message::RequestErrorCode;
+use crate::message::{GroupOrder, RequestErrorCode};
 use crate::mlog;
 use crate::serve::{ServeError, TrackReaderMode};
 use crate::watch::{State, StateWeak};
 use crate::{data, message, serve};
 
 use super::{
-    DeliveryError, DeliveryFilter, Publisher, SessionError, SubscribeInfo, TrafficCounter, Writer,
+    stream_priority, DeliveryError, DeliveryFilter, Publisher, SessionError, SubscribeInfo,
+    TrafficCounter, Writer,
 };
 
 // This file defines Publisher handling of inbound Subscriptions
@@ -43,6 +44,7 @@ struct ObjectForwarderState {
     joining_location: Option<Option<Location>>,
     retry_interval: u64,
     subscriber_priority: u8,
+    group_order: GroupOrder,
     /// Set to true when UNSUBSCRIBE is received.  When true, Drop skips sending
     /// PUBLISH_DONE or REQUEST_ERROR because the subscriber already terminated.
     unsubscribed: bool,
@@ -69,6 +71,7 @@ impl Default for ObjectForwarderState {
             joining_location: None,
             retry_interval: 0,
             subscriber_priority: 128,
+            group_order: GroupOrder::Publisher,
             unsubscribed: false,
             closed: Ok(()),
         }
@@ -261,6 +264,9 @@ impl ObjectForwarder {
                 ServeError::not_implemented_ctx("stream track reader mode"),
             )),
             TrackReaderMode::Subgroups(subgroups) => {
+                let requested = self.state.lock().group_order;
+                let order = stream_priority::group_order(requested, &track.track_extensions()?)?;
+                self.state.lock_mut().ok_or(ServeError::Cancel)?.group_order = order;
                 self.serve_subgroups(subgroups, delivery_filter).await
             }
             TrackReaderMode::Datagrams(datagrams) => {
@@ -457,11 +463,11 @@ impl Subscribed {
         let info = SubscribeInfo::new_from_subscribe(&msg)?;
         // The subscription's request ID doubles as its Track Alias.
         let (forwarder, mut recv) = ObjectForwarder::new(publisher, info.id, mlog);
-        forwarder
-            .state
-            .lock_mut()
-            .ok_or(ServeError::Cancel)?
-            .subscriber_priority = info.subscriber_priority;
+        {
+            let mut state = forwarder.state.lock_mut().ok_or(ServeError::Cancel)?;
+            state.subscriber_priority = info.subscriber_priority;
+            state.group_order = info.group_order;
+        }
         recv.joining = Some(JoiningHandle {
             state: recv.state.downgrade(),
             track_namespace: info.track_namespace.clone(),
@@ -899,13 +905,20 @@ impl ObjectForwarder {
         let mut send_stream = publisher.open_uni().await?;
         tracing::trace!("[PUBLISHER] serve_subgroup: opened unidirectional stream");
 
-        // Subscriber Priority takes precedence over Publisher Priority (draft-18 §7.2).
-        let priority =
-            u16::from_be_bytes([state.lock().subscriber_priority, subgroup_reader.priority]);
+        let (subscriber_priority, group_order) = {
+            let state = state.lock();
+            (state.subscriber_priority, state.group_order)
+        };
+        let priority = stream_priority::subgroup(
+            subscriber_priority,
+            subgroup_reader.priority,
+            group_order,
+            subgroup_reader.group_id,
+        );
         #[cfg(any(not(target_arch = "wasm32"), target_os = "wasi"))]
-        send_stream.set_subgroup_priority(priority);
+        send_stream.set_subgroup_priority(priority, subscriber_priority);
         #[cfg(all(target_arch = "wasm32", not(target_os = "wasi")))]
-        send_stream.set_priority(-i32::from(priority));
+        send_stream.set_priority(priority);
 
         let mut output = SubgroupOutput::stream(
             Writer::with_session_id(send_stream, publisher.session_id().clone()),
@@ -1584,14 +1597,23 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn initial_subscriber_priority_reaches_object_forwarder() {
+    async fn initial_scheduling_parameters_reach_object_forwarder() {
         let (default, _, _, _) = test_subscribed().await;
         assert_eq!(default.forwarder.state.lock().subscriber_priority, 128);
+        assert_eq!(
+            default.forwarder.state.lock().group_order,
+            GroupOrder::Publisher
+        );
 
         let mut params = KeyValuePairs::default();
         params.set_subscriber_priority(0);
+        params.set_group_order(GroupOrder::Descending);
         let (prioritized, _, _, _) = test_subscribed_with_params(params).await;
         assert_eq!(prioritized.forwarder.state.lock().subscriber_priority, 0);
+        assert_eq!(
+            prioritized.forwarder.state.lock().group_order,
+            GroupOrder::Descending
+        );
     }
 
     async fn accept_subscription(

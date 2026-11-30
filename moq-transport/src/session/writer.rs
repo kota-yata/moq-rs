@@ -7,7 +7,7 @@ use std::{io, ops};
 use crate::coding::{Encode, EncodeError};
 
 use super::transport as web_transport;
-use super::{SessionError, SessionId};
+use super::{stream_priority, SessionError, SessionId};
 use bytes::Buf;
 use tracing::Instrument;
 
@@ -31,6 +31,26 @@ impl Writer {
             stream,
             buffer: Default::default(),
         }
+    }
+
+    pub(super) fn control(stream: web_transport::SendStream, session_id: SessionId) -> Self {
+        Self::with_control_priority(stream, session_id, stream_priority::CONTROL_STREAM)
+    }
+
+    pub(super) fn request(stream: web_transport::SendStream, session_id: SessionId) -> Self {
+        Self::with_control_priority(stream, session_id, stream_priority::REQUEST_STREAM)
+    }
+
+    fn with_control_priority(
+        mut stream: web_transport::SendStream,
+        session_id: SessionId,
+        priority: i32,
+    ) -> Self {
+        #[cfg(any(not(target_arch = "wasm32"), target_os = "wasi"))]
+        stream.set_quinn_priority(priority);
+        #[cfg(all(target_arch = "wasm32", not(target_os = "wasi")))]
+        stream.set_priority(priority);
+        Self::with_session_id(stream, session_id)
     }
 
     pub async fn encode<T: Encode>(&mut self, msg: &T) -> Result<(), SessionError> {

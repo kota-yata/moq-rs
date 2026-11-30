@@ -197,7 +197,7 @@ impl OpeningPublishNamespaceStream {
     ) -> Self {
         Self {
             session,
-            writer: Some(Writer::with_session_id(send, session_id.clone())),
+            writer: Some(Writer::request(send, session_id.clone())),
             reader: Some(Reader::with_session_id(recv, session_id)),
         }
     }
@@ -688,7 +688,7 @@ impl Publisher {
         let frame = super::encode_request_frame(&msg)?;
         Session::log_control_message(self.session_id(), &msg, "sent");
         let (send_stream, recv_stream) = self.webtransport.open_bi().await?;
-        let mut writer = super::ResetOnDropWriter::new(super::Writer::with_session_id(
+        let mut writer = super::ResetOnDropWriter::new(super::Writer::request(
             send_stream,
             self.session_id().clone(),
         ));
